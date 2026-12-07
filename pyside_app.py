@@ -6,12 +6,18 @@ import argparse
 import ctypes
 import json
 import os
+import subprocess
 import sys
 import traceback
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
+
+try:
+    import winreg
+except ImportError:
+    winreg = None
 
 from PySide6.QtCore import (
     QAbstractNativeEventFilter,
@@ -41,6 +47,9 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -59,6 +68,8 @@ from PySide6.QtWidgets import (
 APP_NAME = "五笔字根速查"
 TOGGLE_SHORTCUT = "Alt+F2"
 QUIT_SHORTCUT = "Ctrl+Alt+Q"
+STARTUP_VALUE_NAME = "WubiPeek"
+STARTUP_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 ROWS = (
     ("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"),
     ("A", "S", "D", "F", "G", "H", "J", "K", "L"),
@@ -121,6 +132,97 @@ class WubiData:
         note = f"仅取第一个字「{character}」" if len(han_chars) > 1 else ""
         roots = tuple(split.get("r", ())) if split else None
         return SearchResult(character, code.lower(), roots, note)
+
+
+def build_startup_command(
+    project_root: Path,
+    executable: Path | None = None,
+    *,
+    frozen: bool | None = None,
+) -> str:
+    executable_path = executable or Path(sys.executable)
+    is_frozen = (
+        bool(getattr(sys, "frozen", False))
+        if frozen is None
+        else frozen
+    )
+    if is_frozen:
+        arguments = [str(executable_path), "--startup"]
+    else:
+        pythonw_path = executable_path.with_name("pythonw.exe")
+        launcher = pythonw_path if pythonw_path.exists() else executable_path
+        arguments = [
+            str(launcher),
+            str(project_root / "pyside_app.py"),
+            "--startup",
+        ]
+    return subprocess.list2cmdline(arguments)
+
+
+class StartupManager:
+    def __init__(
+        self,
+        project_root: Path,
+        *,
+        registry=None,
+    ) -> None:
+        self.project_root = project_root
+        self.registry = winreg if registry is None else registry
+
+    def _require_registry(self):  # type: ignore[no-untyped-def]
+        if self.registry is None:
+            raise RuntimeError("开机启动设置仅支持 Windows")
+        return self.registry
+
+    def is_enabled(self) -> bool:
+        registry = self.registry
+        if registry is None:
+            return False
+        try:
+            key = registry.OpenKey(
+                registry.HKEY_CURRENT_USER,
+                STARTUP_RUN_KEY,
+                0,
+                registry.KEY_READ,
+            )
+        except FileNotFoundError:
+            return False
+        try:
+            value, _ = registry.QueryValueEx(key, STARTUP_VALUE_NAME)
+            return bool(value)
+        except FileNotFoundError:
+            return False
+        finally:
+            registry.CloseKey(key)
+
+    def set_enabled(self, enabled: bool) -> None:
+        registry = self._require_registry()
+        key = registry.CreateKeyEx(
+            registry.HKEY_CURRENT_USER,
+            STARTUP_RUN_KEY,
+            0,
+            registry.KEY_SET_VALUE,
+        )
+        try:
+            if enabled:
+                command = build_startup_command(self.project_root)
+                registry.SetValueEx(
+                    key,
+                    STARTUP_VALUE_NAME,
+                    0,
+                    registry.REG_SZ,
+                    command,
+                )
+            else:
+                try:
+                    registry.DeleteValue(key, STARTUP_VALUE_NAME)
+                except FileNotFoundError:
+                    pass
+        finally:
+            registry.CloseKey(key)
+
+    def command(self) -> str:
+        return build_startup_command(self.project_root)
 
 
 def clear_layout(layout: QVBoxLayout | QHBoxLayout) -> None:
@@ -425,6 +527,58 @@ QMenu::item:selected {
   background-color: rgba(240, 169, 59, 36);
   color: #ffffff;
 }
+
+QDialog#settingsDialog {
+  background-color: #11151b;
+}
+
+QLabel#settingsTitle {
+  color: #f4f7fb;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+QLabel#settingsDescription, QLabel#settingsPath, QLabel#settingsStatus {
+  color: #8e98a6;
+  font-size: 11px;
+}
+
+QLabel#settingsStatus {
+  color: #f0a93b;
+}
+
+QCheckBox {
+  color: #e9edf3;
+  font-size: 13px;
+  spacing: 9px;
+}
+
+QCheckBox::indicator {
+  width: 17px;
+  height: 17px;
+  border: 1px solid rgba(255, 255, 255, 46);
+  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 8);
+}
+
+QCheckBox::indicator:checked {
+  border-color: #f0a93b;
+  background-color: #f0a93b;
+}
+
+QDialogButtonBox QPushButton {
+  min-width: 76px;
+  padding: 6px 14px;
+  border: 1px solid rgba(255, 255, 255, 36);
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 8);
+  color: #e9edf3;
+}
+
+QDialogButtonBox QPushButton:hover {
+  border-color: rgba(240, 169, 59, 150);
+  background-color: rgba(240, 169, 59, 26);
+}
 """
 
 
@@ -682,6 +836,79 @@ class ResultPanel(QFrame):
         self.layout.addLayout(row)
 
 
+class SettingsDialog(QDialog):
+    def __init__(self, startup_manager: StartupManager) -> None:
+        super().__init__()
+        self.startup_manager = startup_manager
+        self.setObjectName("settingsDialog")
+        self.setWindowTitle("WubiPeek 设置")
+        self.setWindowIcon(make_app_icon())
+        self.setWindowFlags(
+            Qt.WindowType.Dialog
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setStyleSheet(STYLE_SHEET)
+        self.setFixedWidth(440)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        layout.addWidget(make_label("WubiPeek 设置", "settingsTitle"))
+
+        description = make_label(
+            "开机后自动在系统托盘中静默启动，按 Alt+F2 随时唤起。",
+            "settingsDescription",
+        )
+        description.setWordWrap(True)
+        layout.addWidget(description)
+
+        self.startup_checkbox = QCheckBox("开机时自动启动")
+        self.startup_checkbox.setChecked(startup_manager.is_enabled())
+        self.startup_checkbox.stateChanged.connect(self._on_startup_changed)
+        layout.addWidget(self.startup_checkbox)
+
+        self.status_label = make_label("", "settingsStatus")
+        layout.addWidget(self.status_label)
+
+        command_label = make_label(
+            "启动命令：" + startup_manager.command(),
+            "settingsPath",
+        )
+        command_label.setWordWrap(True)
+        command_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(command_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close_button = buttons.button(QDialogButtonBox.StandardButton.Close)
+        if close_button:
+            close_button.setText("关闭")
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._update_status()
+
+    def _update_status(self) -> None:
+        enabled = self.startup_checkbox.isChecked()
+        self.status_label.setText("当前状态：已开启" if enabled else "当前状态：未开启")
+
+    def _on_startup_changed(self, state: int) -> None:
+        enabled = state == Qt.CheckState.Checked.value
+        try:
+            self.startup_manager.set_enabled(enabled)
+        except (OSError, RuntimeError) as exc:
+            self.startup_checkbox.blockSignals(True)
+            self.startup_checkbox.setChecked(not enabled)
+            self.startup_checkbox.blockSignals(False)
+            QMessageBox.warning(
+                self,
+                APP_NAME,
+                f"无法更新开机启动设置：\n{exc}",
+            )
+        self._update_status()
+
+
 class WubiOverlay(QWidget):
     def __init__(
         self,
@@ -694,6 +921,7 @@ class WubiOverlay(QWidget):
         super().__init__()
         self.data = data
         self.project_root = project_root
+        self.startup_manager = StartupManager(project_root)
         self.enable_hotkeys = enable_hotkeys and sys.platform.startswith("win")
         self.enable_tray = enable_tray
         self.quitting = False
@@ -890,10 +1118,14 @@ class WubiOverlay(QWidget):
         show_action.triggered.connect(self.show_overlay)
         hide_action = QAction("隐藏浮层", self)
         hide_action.triggered.connect(self.hide_overlay)
+        settings_action = QAction("设置…", self)
+        settings_action.triggered.connect(self.open_settings)
         quit_action = QAction(f"退出（{self.quit_accelerator}）", self)
         quit_action.triggered.connect(self.quit_app)
         menu.addAction(show_action)
         menu.addAction(hide_action)
+        menu.addSeparator()
+        menu.addAction(settings_action)
         menu.addSeparator()
         menu.addAction(quit_action)
         self.tray_icon.setContextMenu(menu)
@@ -906,6 +1138,10 @@ class WubiOverlay(QWidget):
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
             self.toggle_overlay()
+
+    def open_settings(self) -> None:
+        dialog = SettingsDialog(self.startup_manager)
+        dialog.exec()
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[no-untyped-def]
         if watched is self.search_input:
@@ -1169,6 +1405,7 @@ def main() -> int:
     parser.add_argument("--query", default="", help=argparse.SUPPRESS)
     parser.add_argument("--no-hotkeys", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-tray", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--startup", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parent
@@ -1216,7 +1453,7 @@ def main() -> int:
             180,
             lambda: capture_screenshot(window, args.screenshot, args.query),
         )
-    else:
+    elif not args.startup:
         QTimer.singleShot(220, window.show_overlay)
     return app.exec()
 

@@ -21,6 +21,8 @@ pyside_app-error.log
 image*.png
 pyside-preview*.png
 pyside-glyph-fix*.png
+settings-preview*.png
+startup-settings-smoke.png
 
 # Open Design workspace metadata
 .file-versions/

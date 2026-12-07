@@ -36,9 +36,11 @@ PySide6 版快捷键：
 | Alt+F2 | 全局唤起 / 隐藏 |
 | Esc | 隐藏浮层 |
 | Ctrl+Alt+Q | 退出应用 |
-| 右键托盘图标 | 显示、隐藏或退出 |
+| 右键托盘图标 | 显示、隐藏、打开设置或退出 |
 
 如果 `Ctrl+Alt+Q` 已被其他程序占用，PySide6 版会自动改用 `Ctrl+Alt+Shift+Q`，并在顶部显示提示。
+
+托盘右键菜单中的“设置…”可以开启或关闭开机启动。开机启动会静默运行在系统托盘，不主动弹出速查浮层。该设置仅写入当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，不需要管理员权限。
 
 ## 安装与启动
 
