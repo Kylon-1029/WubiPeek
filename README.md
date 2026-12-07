@@ -1,18 +1,16 @@
 # WubiPeek · 五笔速览
 
-一个轻量级 Windows 五笔 86 字根速查浮层：按 **Alt+F2** 唤起，输入汉字即时查看五笔全码、字根拆解和键盘顺序高亮；按 **Esc** 关闭。
+一个轻量级 Windows 五笔 86 字根速查浮层：按 **Alt+F2** 唤起，输入汉字即时查看五笔全码、字根拆解和键盘顺序高亮；按 **Esc** 隐藏到系统托盘。
 
 ![WubiPeek 界面预览](docs/screenshot.png)
 
 ## 运行要求
 
-当前主版本基于 Python 和 PySide6，只支持 Windows：
+WubiPeek 基于 Python 和 PySide6，支持 Windows：
 
 - Windows 10/11 64 位
 - Python 3.10 或更高版本
 - PySide6 6.8 或更高版本
-
-普通用户运行 PySide6 版不需要安装 Node.js。
 
 ## 安装与启动
 
@@ -72,36 +70,12 @@ pyside_app.py                  PySide6 主程序
 pyside_app.pyw                 无控制台启动入口
 run_pyside.vbs                 Windows 静默启动脚本
 requirements-pyside.txt        Python 运行依赖
-src/                           旧版 Electron 界面资源
-data/roots86.js                25 键口诀与字根组
-data/codes86.js                汉字 → 五笔全码
-data/splits86.js               汉字 → 字根序列与编码
 data/wubi86-pyside.json        PySide6 直接读取的数据快照
 assets/HeiTiZiGen.ttf          字根私用区字符显示字体
-scripts/export-pyside-data.js  JS 数据转 JSON 快照
 tests/test_pyside_app.py       自动化测试
+LICENSE                        GPL-3.0-only 许可证
+THIRD_PARTY_NOTICES.md         第三方数据声明
 ```
-
-## 重新生成数据快照
-
-原始码表放在 `data/*.js` 中。更新这些文件后，可使用 Node.js 重新生成 PySide6 数据快照：
-
-```powershell
-node scripts/export-pyside-data.js
-```
-
-这一步需要 Node.js 18+，但只在维护数据时需要，运行 PySide6 应用不需要 Node.js。
-
-## 旧版 Electron 实现
-
-仓库仍保留最初的 Electron 实验版本。仅运行该版本时才需要 Node.js 18+：
-
-```powershell
-npm install
-npm start
-```
-
-对应文件为 `main.js`、`preload.js`、`package.json` 和 `src/`。当前发布和使用以 PySide6 版本为准。
 
 ## 许可证与第三方数据
 
@@ -112,6 +86,6 @@ npm start
 
 - Rime Wubi：LGPL-3.0，许可证副本见 `licenses/LGPL-3.0.txt`。
 - WindInput 拆字数据与 `HeiTiZiGen.ttf`：上游仓库标注 GPL-3.0。
-- PySide6/Qt 与 Electron 是运行时依赖，不随源码仓库内置。
+- PySide6/Qt 是运行时依赖，不随源码仓库内置。
 
 完整来源、用途和分发注意事项见 `THIRD_PARTY_NOTICES.md`。
