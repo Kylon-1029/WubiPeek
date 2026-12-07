@@ -1,0 +1,35 @@
+# Node / Electron
+node_modules/
+npm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Build output
+build/
+dist/
+*.spec
+
+# Runtime and diagnostics
+pyside_app-error.log
+*.log
+
+# Generated screenshots
+image*.png
+pyside-preview*.png
+pyside-glyph-fix*.png
+
+# Open Design workspace metadata
+.file-versions/
+.od-frames/
+.od-skills/
+src/index.html.artifact.json
+
+# Editors and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' file: data:;">
+  <title>五笔字根速查</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="overlay" id="overlay">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">五</span>
+        <div class="brand-text">
+          <h1>五笔字根速查</h1>
+          <p>86 版 · Alt+F2 唤起 · Esc 关闭</p>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <svg class="od-icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="M20 20l-3.6-3.6"></path>
+        </svg>
+        <label class="sr-only" for="search">输入要拆解的汉字</label>
+        <input id="search" type="text" placeholder="输入一个汉字，查看五笔拆解" autocomplete="off" spellcheck="false" maxlength="12">
+        <button id="clear" class="clear" type="button" aria-label="清空搜索" hidden>
+          <svg class="od-icon clear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="hint">
+        <span>Alt+F2 显隐 · <kbd>Esc</kbd> 关闭</span>
+        <button id="quit" class="quit" type="button">退出</button>
+      </div>
+    </header>
+
+    <section class="board" id="board" aria-label="五笔字根键盘"></section>
+
+    <section class="result" id="result" aria-live="polite"></section>
+  </main>
+
+  <script src="../data/roots86.js"></script>
+  <script src="../data/codes86.js"></script>
+  <script src="../data/splits86.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

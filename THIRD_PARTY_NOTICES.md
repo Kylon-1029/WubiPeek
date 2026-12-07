@@ -1,0 +1,59 @@
+# Third-Party Notices
+
+This repository contains original application code and data derived from
+third-party projects. The GNU General Public License version 3 applies to the
+original project code. Third-party components remain subject to their own
+licenses and attribution requirements.
+
+## Rime Wubi
+
+- Project: `rime/rime-wubi`
+- URL: https://github.com/rime/rime-wubi
+- License: GNU Lesser General Public License v3.0
+- Used for: Wubi 86 code tables and derived data in `data/codes86.js`
+- License copy: `licenses/LGPL-3.0.txt`
+
+## WindInput
+
+- Project: `huanfeng/WindInput`
+- URL: https://github.com/huanfeng/WindInput
+- License: GNU General Public License v3.0
+- Used for: `wubi86_chaizi.txt`-derived character splitting data,
+  `data/splits86.js`, the generated `data/wubi86-pyside.json`, and
+  `assets/HeiTiZiGen.ttf`
+- License copy: `LICENSE`
+
+No separate file-level license was identified for the upstream splitting data
+or font. They are distributed here as part of the WindInput-derived dataset,
+with the repository-level GPL-3.0 license retained.
+
+## PySide6 / Qt
+
+- Project: Qt for Python
+- URL: https://github.com/qtproject/pyside-pyside-setup
+- License options: LGPL-3.0-only, GPL-2.0-only, GPL-3.0-only, or a Qt
+  commercial license, depending on the distribution and use case
+- Used for: the Python desktop application runtime
+
+PySide6 and Qt are not vendored in this repository. Users install them through
+their selected distribution channel and must comply with the applicable Qt
+license.
+
+## Electron
+
+- Project: Electron
+- URL: https://github.com/electron/electron
+- License: MIT
+- Used for: the optional Electron implementation in `main.js`, `preload.js`,
+  and `src/`
+
+Electron and npm dependencies are not vendored in the public source tree.
+
+## Distribution Notes
+
+- Keep `LICENSE`, this notice file, and `licenses/LGPL-3.0.txt` with source and
+  binary distributions.
+- Provide the corresponding source code when distributing GPL-covered builds.
+- Do not remove upstream attribution when regenerating data.
+- If upstream projects change their licensing or provide file-specific terms,
+  update this notice and the bundled license copies accordingly.
