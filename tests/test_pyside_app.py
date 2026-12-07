@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PySide6.QtGui import QFontInfo
 from PySide6.QtWidgets import QApplication, QLabel
@@ -179,4 +180,10 @@ class OverlayTests(unittest.TestCase):
         self.assertFalse(
             any(card.property("hit") for card in self.window.key_cards.values())
         )
+
+    def test_top_right_button_hides_to_tray(self) -> None:
+        self.assertEqual(self.window.hide_button.toolTip(), "隐藏到托盘（Esc）")
+        with patch.object(self.window, "hide_overlay") as hide_overlay:
+            self.window.hide_button.click()
+            hide_overlay.assert_called_once_with()
 

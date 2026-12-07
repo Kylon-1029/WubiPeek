@@ -1053,14 +1053,14 @@ class WubiOverlay(QWidget):
         hint.addWidget(self.shortcut_warning)
         top_layout.addLayout(hint)
 
-        quit_button = QToolButton()
-        quit_button.setObjectName("iconButton")
-        quit_button.setIcon(make_icon("close", 13, "#a7b0be"))
-        quit_button.setIconSize(QSize(13, 13))
-        quit_button.setFixedSize(27, 27)
-        quit_button.setToolTip(f"退出应用（{self.quit_accelerator}）")
-        quit_button.clicked.connect(self.quit_app)
-        top_layout.addWidget(quit_button)
+        self.hide_button = QToolButton()
+        self.hide_button.setObjectName("iconButton")
+        self.hide_button.setIcon(make_icon("close", 13, "#a7b0be"))
+        self.hide_button.setIconSize(QSize(13, 13))
+        self.hide_button.setFixedSize(27, 27)
+        self.hide_button.setToolTip("隐藏到托盘（Esc）")
+        self.hide_button.clicked.connect(self.hide_to_tray)
+        top_layout.addWidget(self.hide_button)
         root.addWidget(top_bar)
 
         board = QFrame()
@@ -1254,6 +1254,9 @@ class WubiOverlay(QWidget):
             self.hide_overlay()
         else:
             self.show_overlay()
+
+    def hide_to_tray(self) -> None:
+        self.hide_overlay()
 
     def quit_app(self) -> None:
         if self.quitting:
