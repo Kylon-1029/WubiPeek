@@ -1,6 +1,6 @@
 # WubiPeek · 五笔速览
 
-一个轻量级 Windows 五笔 86 字根速查浮层：按 **Alt+F2** 唤起，输入汉字即时查看五笔全码、字根拆解和键盘顺序高亮；按 **Esc** 隐藏到系统托盘。
+一个轻量级 Windows 五笔 86 字根速查浮层：默认按 **Alt+F2** 唤起，输入汉字即时查看五笔全码、字根拆解和键盘顺序高亮；按 **Esc** 隐藏到系统托盘。
 
 ![WubiPeek 界面预览](docs/screenshot.png)
 
@@ -32,13 +32,37 @@ python pyside_app.py
 pythonw pyside_app.pyw
 ```
 
-Windows 下也可以直接双击 `run_pyside.vbs`，由 `pythonw` 静默启动。
+Windows 下也可以直接双击 `run_pyside.vbs`，由 `pythonw` 无控制台启动。脚本使用普通窗口状态，确保设置窗口可以正常打开，但不会创建命令行窗口。
+
+## 打包 Windows 可执行程序
+
+安装构建依赖：
+
+```powershell
+python -m pip install -r requirements-build.txt
+```
+
+生成单文件程序、发布 ZIP 和 SHA-256 校验文件：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
+```
+
+产物位于：
+
+```text
+dist/WubiPeek.exe
+dist/WubiPeek-1.0.0-windows-x64.zip
+dist/SHA256SUMS.txt
+```
+
+发布 ZIP 已包含程序、README、许可证和第三方声明。可执行程序未做代码签名，Windows 可能显示 SmartScreen 提示。
 
 ## 使用
 
 | 操作 | 说明 |
 | --- | --- |
-| Alt+F2 | 全局唤起 / 隐藏浮层 |
+| Alt+F2（可修改） | 全局唤起 / 隐藏浮层 |
 | Esc | 隐藏浮层到系统托盘 |
 | 右上角 X | 隐藏到系统托盘，不退出应用 |
 | 右键托盘图标 | 显示、隐藏、打开设置或退出 |
@@ -49,6 +73,8 @@ Windows 下也可以直接双击 `run_pyside.vbs`，由 `pythonw` 静默启动�
 
 - 搜索只取输入中的第一个汉字，多字输入会在结果中注明。
 - 未收录的汉字会明确提示，不会猜测拆解。
+- 托盘右键菜单中的“设置…”可以手动更换显隐快捷键。新快捷键需包含 `Ctrl`、`Alt` 或 `Win`，并会保存到当前用户配置。
+- 如果快捷键已被其他程序占用，应用会保留原来可用的快捷键并提示更换。普通启动时若 `Alt+F2` 注册失败，会自动打开快捷键设置；开机静默启动时则显示托盘通知。
 - 如果 `Ctrl+Alt+Q` 已被其他程序占用，应用会自动改用 `Ctrl+Alt+Shift+Q`。
 - 托盘右键菜单中的“设置…”可以开启或关闭开机启动。
 - 开机启动会静默运行在系统托盘，不主动弹出速查浮层。

@@ -11,4 +11,4 @@ If Not fso.FileExists(pythonw) Then
 End If
 
 scriptPath = fso.BuildPath(scriptDir, "pyside_app.py")
-shell.Run """" & pythonw & """ """ & scriptPath & """", 0, False
+shell.Run """" & pythonw & """ """ & scriptPath & """", 1, False

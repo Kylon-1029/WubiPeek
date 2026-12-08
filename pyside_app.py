@@ -27,6 +27,7 @@ from PySide6.QtCore import (
     QPoint,
     QPropertyAnimation,
     QRect,
+    QSettings,
     QSize,
     QStandardPaths,
     Qt,
@@ -54,6 +55,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QKeySequenceEdit,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -68,6 +70,9 @@ from PySide6.QtWidgets import (
 APP_NAME = "五笔字根速查"
 TOGGLE_SHORTCUT = "Alt+F2"
 QUIT_SHORTCUT = "Ctrl+Alt+Q"
+QUIT_FALLBACK_SHORTCUT = "Ctrl+Alt+Shift+Q"
+TOGGLE_SHORTCUT_SETTING = "shortcuts/toggle"
+TRAY_MENU_CLOSE_DELAY_MS = 150
 STARTUP_VALUE_NAME = "WubiPeek"
 STARTUP_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 ROWS = (
@@ -103,6 +108,42 @@ class SearchResult:
     code: str
     roots: tuple[str, ...] | None
     note: str
+
+
+def normalize_shortcut(shortcut: str | QKeySequence) -> str:
+    sequence = (
+        shortcut
+        if isinstance(shortcut, QKeySequence)
+        else QKeySequence(shortcut)
+    )
+    if sequence.isEmpty() or sequence.count() != 1:
+        raise ValueError("请只设置一组快捷键")
+
+    combination = sequence[0]
+    modifiers = combination.keyboardModifiers().value
+    primary_modifiers = (
+        Qt.KeyboardModifier.ControlModifier.value
+        | Qt.KeyboardModifier.AltModifier.value
+        | Qt.KeyboardModifier.MetaModifier.value
+    )
+    if not modifiers & primary_modifiers:
+        raise ValueError("快捷键需包含 Ctrl、Alt 或 Win 键")
+
+    return sequence.toString(QKeySequence.SequenceFormat.PortableText)
+
+
+def normalize_toggle_shortcut(shortcut: str | QKeySequence) -> str:
+    normalized = normalize_shortcut(shortcut)
+    combination = QKeySequence(normalized)[0]
+    for reserved in (QUIT_SHORTCUT, QUIT_FALLBACK_SHORTCUT):
+        if combination == QKeySequence(reserved)[0]:
+            raise ValueError(f"{reserved} 已用于退出程序")
+
+    return normalized
+
+
+def display_shortcut(shortcut: str) -> str:
+    return shortcut.replace("Meta+", "Win+")
 
 
 class WubiData:
@@ -223,6 +264,30 @@ class StartupManager:
 
     def command(self) -> str:
         return build_startup_command(self.project_root)
+
+
+class ShortcutSettings:
+    def __init__(self, settings: QSettings | None = None) -> None:
+        self.settings = (
+            settings
+            if settings is not None
+            else QSettings("WubiPeek", "WubiPeek")
+        )
+
+    def toggle_shortcut(self) -> str:
+        value = self.settings.value(TOGGLE_SHORTCUT_SETTING, TOGGLE_SHORTCUT)
+        try:
+            return normalize_toggle_shortcut(str(value))
+        except (TypeError, ValueError):
+            return TOGGLE_SHORTCUT
+
+    def set_toggle_shortcut(self, shortcut: str | QKeySequence) -> str:
+        normalized = normalize_toggle_shortcut(shortcut)
+        self.settings.setValue(TOGGLE_SHORTCUT_SETTING, normalized)
+        self.settings.sync()
+        if self.settings.status() != QSettings.Status.NoError:
+            raise OSError("无法保存快捷键设置")
+        return normalized
 
 
 def clear_layout(layout: QVBoxLayout | QHBoxLayout) -> None:
@@ -547,6 +612,37 @@ QLabel#settingsStatus {
   color: #f0a93b;
 }
 
+QLabel#settingsSectionTitle {
+  color: #e9edf3;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+QKeySequenceEdit#shortcutEdit {
+  min-height: 34px;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 36);
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 8);
+  color: #f0a93b;
+  font-family: "Cascadia Mono", "Consolas";
+  font-size: 13px;
+}
+
+QKeySequenceEdit#shortcutEdit:focus {
+  border-color: rgba(240, 169, 59, 180);
+}
+
+QKeySequenceEdit#shortcutEdit QLineEdit {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: #f0a93b;
+  selection-background-color: rgba(240, 169, 59, 90);
+  selection-color: #ffffff;
+  font-family: "Cascadia Mono", "Consolas";
+}
+
 QCheckBox {
   color: #e9edf3;
   font-size: 13px;
@@ -837,9 +933,17 @@ class ResultPanel(QFrame):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, startup_manager: StartupManager) -> None:
+    def __init__(
+        self,
+        startup_manager: StartupManager,
+        current_shortcut: str,
+        apply_toggle_shortcut: Callable[[str], tuple[bool, str]],
+        initial_shortcut_message: str = "",
+    ) -> None:
         super().__init__()
         self.startup_manager = startup_manager
+        self.current_shortcut = current_shortcut
+        self.apply_toggle_shortcut = apply_toggle_shortcut
         self.setObjectName("settingsDialog")
         self.setWindowTitle("WubiPeek 设置")
         self.setWindowIcon(make_app_icon())
@@ -857,19 +961,42 @@ class SettingsDialog(QDialog):
         layout.addWidget(make_label("WubiPeek 设置", "settingsTitle"))
 
         description = make_label(
-            "开机后自动在系统托盘中静默启动，按 Alt+F2 随时唤起。",
+            f"默认按 {TOGGLE_SHORTCUT} 唤起；快捷键被其他程序占用时，"
+            "可以在下方手动更换。",
             "settingsDescription",
         )
         description.setWordWrap(True)
         layout.addWidget(description)
 
+        layout.addWidget(make_label("显隐快捷键", "settingsSectionTitle"))
+        self.shortcut_edit = QKeySequenceEdit(QKeySequence(current_shortcut))
+        self.shortcut_edit.setObjectName("shortcutEdit")
+        self.shortcut_edit.setMaximumSequenceLength(1)
+        self.shortcut_edit.installEventFilter(self)
+        layout.addWidget(self.shortcut_edit)
+
+        shortcut_help = make_label(
+            "点击输入框后按下新的组合键，需包含 Ctrl、Alt 或 Win。",
+            "settingsDescription",
+        )
+        shortcut_help.setWordWrap(True)
+        layout.addWidget(shortcut_help)
+
+        self.shortcut_status_label = make_label(
+            initial_shortcut_message,
+            "settingsStatus",
+        )
+        self.shortcut_status_label.setWordWrap(True)
+        layout.addWidget(self.shortcut_status_label)
+
+        layout.addSpacing(5)
         self.startup_checkbox = QCheckBox("开机时自动启动")
         self.startup_checkbox.setChecked(startup_manager.is_enabled())
         self.startup_checkbox.stateChanged.connect(self._on_startup_changed)
         layout.addWidget(self.startup_checkbox)
 
-        self.status_label = make_label("", "settingsStatus")
-        layout.addWidget(self.status_label)
+        self.startup_status_label = make_label("", "settingsStatus")
+        layout.addWidget(self.startup_status_label)
 
         command_label = make_label(
             "启动命令：" + startup_manager.command(),
@@ -881,17 +1008,31 @@ class SettingsDialog(QDialog):
         )
         layout.addWidget(command_label)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        close_button = buttons.button(QDialogButtonBox.StandardButton.Close)
-        if close_button:
-            close_button.setText("关闭")
-        buttons.rejected.connect(self.reject)
+        buttons = QDialogButtonBox()
+        apply_button = buttons.addButton(
+            "应用快捷键",
+            QDialogButtonBox.ButtonRole.ActionRole,
+        )
+        reset_button = buttons.addButton(
+            "恢复默认",
+            QDialogButtonBox.ButtonRole.ResetRole,
+        )
+        close_button = buttons.addButton(
+            "关闭",
+            QDialogButtonBox.ButtonRole.RejectRole,
+        )
+        apply_button.setDefault(True)
+        apply_button.clicked.connect(self._on_apply_shortcut)
+        reset_button.clicked.connect(self._on_reset_shortcut)
+        close_button.clicked.connect(self.reject)
         layout.addWidget(buttons)
-        self._update_status()
+        self._update_startup_status()
 
-    def _update_status(self) -> None:
+    def _update_startup_status(self) -> None:
         enabled = self.startup_checkbox.isChecked()
-        self.status_label.setText("当前状态：已开启" if enabled else "当前状态：未开启")
+        self.startup_status_label.setText(
+            "开机启动：已开启" if enabled else "开机启动：未开启"
+        )
 
     def _on_startup_changed(self, state: int) -> None:
         enabled = state == Qt.CheckState.Checked.value
@@ -906,7 +1047,35 @@ class SettingsDialog(QDialog):
                 APP_NAME,
                 f"无法更新开机启动设置：\n{exc}",
             )
-        self._update_status()
+        self._update_startup_status()
+
+    def _on_apply_shortcut(self) -> None:
+        try:
+            normalized = normalize_toggle_shortcut(self.shortcut_edit.keySequence())
+            success, message = self.apply_toggle_shortcut(normalized)
+        except (OSError, RuntimeError, ValueError) as exc:
+            success, message = False, str(exc)
+
+        if success:
+            self.current_shortcut = normalized
+            self.shortcut_edit.setKeySequence(QKeySequence(normalized))
+            self.shortcut_status_label.setText(message)
+        else:
+            self.shortcut_status_label.setText(message)
+
+    def _on_reset_shortcut(self) -> None:
+        self.shortcut_edit.setKeySequence(QKeySequence(TOGGLE_SHORTCUT))
+        self._on_apply_shortcut()
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[no-untyped-def]
+        if (
+            watched is self.shortcut_edit
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() == Qt.Key.Key_Escape
+        ):
+            self.reject()
+            return True
+        return super().eventFilter(watched, event)
 
 
 class WubiOverlay(QWidget):
@@ -917,19 +1086,31 @@ class WubiOverlay(QWidget):
         *,
         enable_hotkeys: bool = True,
         enable_tray: bool = True,
+        silent_startup: bool = False,
+        shortcut_settings: ShortcutSettings | None = None,
     ) -> None:
         super().__init__()
         self.data = data
         self.project_root = project_root
         self.startup_manager = StartupManager(project_root)
+        self.shortcut_settings = shortcut_settings or ShortcutSettings()
+        self.toggle_shortcut = self.shortcut_settings.toggle_shortcut()
         self.enable_hotkeys = enable_hotkeys and sys.platform.startswith("win")
         self.enable_tray = enable_tray
+        self.silent_startup = silent_startup
         self.quitting = False
         self.hide_when_faded = False
         self.key_cards: dict[str, KeyCard] = {}
         self.hotkey_manager: WindowsHotkeyManager | None = None
         self.tray_icon: QSystemTrayIcon | None = None
+        self.tray_menu: QMenu | None = None
+        self.show_action: QAction | None = None
+        self.hide_action: QAction | None = None
+        self.settings_action: QAction | None = None
+        self.quit_action: QAction | None = None
+        self.settings_dialog: SettingsDialog | None = None
         self.quit_accelerator = QUIT_SHORTCUT
+        self._hotkey_failure_message = ""
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(make_app_icon())
@@ -970,9 +1151,17 @@ class WubiOverlay(QWidget):
                 toggle_callback=self.toggle_overlay,
                 quit_callback=self.quit_app,
             )
-            failures = self.hotkey_manager.register()
+            failures = self.hotkey_manager.register(self.toggle_shortcut)
             self.quit_accelerator = self.hotkey_manager.quit_accelerator
-            if failures:
+            if not self.hotkey_manager.toggle_registered:
+                self.toggle_shortcut = self.hotkey_manager.toggle_accelerator
+                self._hotkey_failure_message = (
+                    f"{display_shortcut(self.toggle_shortcut)} 注册失败，"
+                    "请在设置中更换显隐快捷键"
+                )
+                self.shortcut_warning.setText(self._hotkey_failure_message)
+                self.shortcut_warning.show()
+            elif failures:
                 self.shortcut_warning.setText(" · ".join(failures) + " 注册失败")
                 self.shortcut_warning.show()
             elif self.quit_accelerator != QUIT_SHORTCUT:
@@ -982,6 +1171,8 @@ class WubiOverlay(QWidget):
                 self.shortcut_warning.show()
         if self.enable_tray:
             self._setup_tray()
+        if self._hotkey_failure_message:
+            QTimer.singleShot(350, self._show_hotkey_registration_help)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -1044,9 +1235,12 @@ class WubiOverlay(QWidget):
         hint = QVBoxLayout()
         hint.setContentsMargins(0, 0, 0, 0)
         hint.setSpacing(0)
-        hint_label = make_label(f"{TOGGLE_SHORTCUT} 显隐 · Esc 关闭", "hintText")
-        hint_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-        hint.addWidget(hint_label)
+        self.shortcut_hint = make_label(
+            f"{display_shortcut(self.toggle_shortcut)} 显隐 · Esc 关闭",
+            "hintText",
+        )
+        self.shortcut_hint.setAlignment(Qt.AlignmentFlag.AlignRight)
+        hint.addWidget(self.shortcut_hint)
         self.shortcut_warning = make_label("", "shortcutWarning")
         self.shortcut_warning.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.shortcut_warning.hide()
@@ -1112,25 +1306,34 @@ class WubiOverlay(QWidget):
 
     def _setup_tray(self) -> None:
         self.tray_icon = QSystemTrayIcon(make_app_icon(), self)
-        self.tray_icon.setToolTip(APP_NAME)
-        menu = QMenu()
-        show_action = QAction("显示速查", self)
-        show_action.triggered.connect(self.show_overlay)
-        hide_action = QAction("隐藏浮层", self)
-        hide_action.triggered.connect(self.hide_overlay)
-        settings_action = QAction("设置…", self)
-        settings_action.triggered.connect(self.open_settings)
-        quit_action = QAction(f"退出（{self.quit_accelerator}）", self)
-        quit_action.triggered.connect(self.quit_app)
-        menu.addAction(show_action)
-        menu.addAction(hide_action)
-        menu.addSeparator()
-        menu.addAction(settings_action)
-        menu.addSeparator()
-        menu.addAction(quit_action)
+        self.tray_icon.setToolTip(
+            f"{APP_NAME} · {display_shortcut(self.toggle_shortcut)} 显隐"
+        )
+        menu = self._create_tray_menu()
         self.tray_icon.setContextMenu(menu)
         self.tray_icon.activated.connect(self._on_tray_activated)
         self.tray_icon.show()
+
+    def _create_tray_menu(self) -> QMenu:
+        self.tray_menu = QMenu(self)
+        self.show_action = QAction("显示速查", self)
+        self.show_action.triggered.connect(self.show_overlay)
+        self.hide_action = QAction("隐藏浮层", self)
+        self.hide_action.triggered.connect(self.hide_overlay)
+        self.settings_action = QAction("设置…", self)
+        self.settings_action.triggered.connect(self._open_settings_from_tray)
+        self.quit_action = QAction(f"退出（{self.quit_accelerator}）", self)
+        self.quit_action.triggered.connect(self.quit_app)
+        self.tray_menu.addAction(self.show_action)
+        self.tray_menu.addAction(self.hide_action)
+        self.tray_menu.addSeparator()
+        self.tray_menu.addAction(self.settings_action)
+        self.tray_menu.addSeparator()
+        self.tray_menu.addAction(self.quit_action)
+        return self.tray_menu
+
+    def _open_settings_from_tray(self, _checked: bool = False) -> None:
+        QTimer.singleShot(TRAY_MENU_CLOSE_DELAY_MS, self.open_settings)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
@@ -1140,8 +1343,88 @@ class WubiOverlay(QWidget):
             self.toggle_overlay()
 
     def open_settings(self) -> None:
-        dialog = SettingsDialog(self.startup_manager)
-        dialog.exec()
+        if self.settings_dialog is not None:
+            self._present_settings_dialog()
+            return
+
+        dialog = SettingsDialog(
+            self.startup_manager,
+            self.toggle_shortcut,
+            self.apply_toggle_shortcut,
+            self._hotkey_failure_message,
+        )
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dialog.finished.connect(self._on_settings_closed)
+        self.settings_dialog = dialog
+        QTimer.singleShot(0, self._present_settings_dialog)
+
+    def _present_settings_dialog(self) -> None:
+        dialog = self.settings_dialog
+        if dialog is None:
+            return
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        dialog.shortcut_edit.setFocus(
+            Qt.FocusReason.ActiveWindowFocusReason
+        )
+
+    def _on_settings_closed(self, _result: int) -> None:
+        dialog = self.settings_dialog
+        self.settings_dialog = None
+        if dialog is not None:
+            dialog.deleteLater()
+        if self.isVisible():
+            self.activateWindow()
+            self.search_input.setFocus(
+                Qt.FocusReason.ActiveWindowFocusReason
+            )
+
+    def _show_hotkey_registration_help(self) -> None:
+        if self.tray_icon:
+            self.tray_icon.showMessage(
+                APP_NAME,
+                self._hotkey_failure_message,
+                QSystemTrayIcon.MessageIcon.Warning,
+                6000,
+            )
+        if not self.silent_startup:
+            self.open_settings()
+
+    def apply_toggle_shortcut(self, shortcut: str) -> tuple[bool, str]:
+        if not self.hotkey_manager:
+            return False, "当前环境未启用全局快捷键"
+
+        previous_shortcut = self.toggle_shortcut
+        success, message = self.hotkey_manager.set_toggle_shortcut(shortcut)
+        if not success:
+            self.toggle_shortcut = self.hotkey_manager.toggle_accelerator
+            self._refresh_shortcut_ui()
+            return False, message
+
+        new_shortcut = self.hotkey_manager.toggle_accelerator
+        try:
+            saved_shortcut = self.shortcut_settings.set_toggle_shortcut(
+                new_shortcut
+            )
+        except (OSError, ValueError) as exc:
+            restored, _ = self.hotkey_manager.set_toggle_shortcut(previous_shortcut)
+            if restored:
+                self.toggle_shortcut = self.hotkey_manager.toggle_accelerator
+                self._refresh_shortcut_ui()
+            return False, f"快捷键无法保存：{exc}"
+
+        self.toggle_shortcut = saved_shortcut
+        self._hotkey_failure_message = ""
+        self.shortcut_warning.hide()
+        self._refresh_shortcut_ui()
+        return True, f"已设置为 {display_shortcut(self.toggle_shortcut)}"
+
+    def _refresh_shortcut_ui(self) -> None:
+        shown = display_shortcut(self.toggle_shortcut)
+        self.shortcut_hint.setText(f"{shown} 显隐 · Esc 关闭")
+        if self.tray_icon:
+            self.tray_icon.setToolTip(f"{APP_NAME} · {shown} 显隐")
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[no-untyped-def]
         if watched is self.search_input:
@@ -1281,11 +1564,9 @@ if sys.platform.startswith("win"):
     MOD_ALT = 0x0001
     MOD_CONTROL = 0x0002
     MOD_SHIFT = 0x0004
-    VK_F2 = 0x71
-    VK_Q = 0x51
+    MOD_WIN = 0x0008
     HOTKEY_TOGGLE_ID = 0xB501
     HOTKEY_QUIT_ID = 0xB502
-    HOTKEY_IDS = (HOTKEY_TOGGLE_ID, HOTKEY_QUIT_ID)
 
     class WindowsHotkeyFilter(QAbstractNativeEventFilter):
         def __init__(
@@ -1317,58 +1598,175 @@ if sys.platform.startswith("win"):
             return False, 0
 
 
+@dataclass(frozen=True)
+class WindowsHotkeyBinding:
+    modifiers: int
+    virtual_key: int
+
+
+def shortcut_to_win_hotkey(shortcut: str | QKeySequence) -> WindowsHotkeyBinding:
+    normalized = normalize_shortcut(shortcut)
+    combination = QKeySequence(normalized)[0]
+    modifier_value = combination.keyboardModifiers().value
+    modifiers = 0
+    if modifier_value & Qt.KeyboardModifier.ControlModifier.value:
+        modifiers |= MOD_CONTROL
+    if modifier_value & Qt.KeyboardModifier.AltModifier.value:
+        modifiers |= MOD_ALT
+    if modifier_value & Qt.KeyboardModifier.ShiftModifier.value:
+        modifiers |= MOD_SHIFT
+    if modifier_value & Qt.KeyboardModifier.MetaModifier.value:
+        modifiers |= MOD_WIN
+
+    key = combination.key().value
+    if 0x30 <= key <= 0x39 or 0x41 <= key <= 0x5A:
+        virtual_key = key
+    elif Qt.Key.Key_F1.value <= key <= Qt.Key.Key_F24.value:
+        virtual_key = 0x70 + key - Qt.Key.Key_F1.value
+    else:
+        named_keys = {
+            Qt.Key.Key_Backspace.value: 0x08,
+            Qt.Key.Key_Tab.value: 0x09,
+            Qt.Key.Key_Return.value: 0x0D,
+            Qt.Key.Key_Enter.value: 0x0D,
+            Qt.Key.Key_Escape.value: 0x1B,
+            Qt.Key.Key_Space.value: 0x20,
+            Qt.Key.Key_PageUp.value: 0x21,
+            Qt.Key.Key_PageDown.value: 0x22,
+            Qt.Key.Key_End.value: 0x23,
+            Qt.Key.Key_Home.value: 0x24,
+            Qt.Key.Key_Left.value: 0x25,
+            Qt.Key.Key_Up.value: 0x26,
+            Qt.Key.Key_Right.value: 0x27,
+            Qt.Key.Key_Down.value: 0x28,
+            Qt.Key.Key_Insert.value: 0x2D,
+            Qt.Key.Key_Delete.value: 0x2E,
+            Qt.Key.Key_Pause.value: 0x13,
+            Qt.Key.Key_Print.value: 0x2C,
+            Qt.Key.Key_ScrollLock.value: 0x91,
+        }
+        virtual_key = named_keys.get(key, 0)
+    if not virtual_key:
+        raise ValueError("该按键不支持全局快捷键，请换一个组合")
+    return WindowsHotkeyBinding(modifiers, virtual_key)
+
+
 class WindowsHotkeyManager:
     def __init__(
         self,
         hwnd: int,
         toggle_callback: Callable[[], None],
         quit_callback: Callable[[], None],
+        *,
+        user32=None,
     ) -> None:
         self.hwnd = hwnd
-        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.user32.RegisterHotKey.argtypes = (
-            wintypes.HWND,
-            ctypes.c_int,
-            wintypes.UINT,
-            wintypes.UINT,
+        self.user32 = (
+            ctypes.WinDLL("user32", use_last_error=True)
+            if user32 is None
+            else user32
         )
-        self.user32.RegisterHotKey.restype = wintypes.BOOL
-        self.user32.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
-        self.user32.UnregisterHotKey.restype = wintypes.BOOL
+        if user32 is None:
+            self.user32.RegisterHotKey.argtypes = (
+                wintypes.HWND,
+                ctypes.c_int,
+                wintypes.UINT,
+                wintypes.UINT,
+            )
+            self.user32.RegisterHotKey.restype = wintypes.BOOL
+            self.user32.UnregisterHotKey.argtypes = (wintypes.HWND, ctypes.c_int)
+            self.user32.UnregisterHotKey.restype = wintypes.BOOL
         self.event_filter = WindowsHotkeyFilter(toggle_callback, quit_callback)
         QApplication.instance().installNativeEventFilter(self.event_filter)
         self.registered: list[int] = []
+        self.toggle_accelerator = TOGGLE_SHORTCUT
         self.quit_accelerator = QUIT_SHORTCUT
+        self.toggle_registered = False
+        self.quit_registered = False
 
-    def register(self) -> list[str]:
-        failures: list[str] = []
+    def _register_hotkey(self, hotkey_id: int, shortcut: str) -> bool:
+        binding = shortcut_to_win_hotkey(shortcut)
         if self.user32.RegisterHotKey(
-            self.hwnd, HOTKEY_TOGGLE_ID, MOD_ALT, VK_F2
-        ):
-            self.registered.append(HOTKEY_TOGGLE_ID)
-        else:
-            failures.append(TOGGLE_SHORTCUT)
-
-        if self.user32.RegisterHotKey(
-            self.hwnd, HOTKEY_QUIT_ID, MOD_CONTROL | MOD_ALT, VK_Q
-        ):
-            self.registered.append(HOTKEY_QUIT_ID)
-        elif self.user32.RegisterHotKey(
             self.hwnd,
-            HOTKEY_QUIT_ID,
-            MOD_CONTROL | MOD_ALT | MOD_SHIFT,
-            VK_Q,
+            hotkey_id,
+            binding.modifiers,
+            binding.virtual_key,
         ):
-            self.registered.append(HOTKEY_QUIT_ID)
-            self.quit_accelerator = "Ctrl+Alt+Shift+Q"
+            if hotkey_id not in self.registered:
+                self.registered.append(hotkey_id)
+            return True
+        return False
+
+    def _unregister_hotkey(self, hotkey_id: int) -> None:
+        if hotkey_id not in self.registered:
+            return
+        self.user32.UnregisterHotKey(self.hwnd, hotkey_id)
+        self.registered.remove(hotkey_id)
+
+    def register(self, toggle_shortcut: str = TOGGLE_SHORTCUT) -> list[str]:
+        failures: list[str] = []
+        self.toggle_accelerator = normalize_toggle_shortcut(toggle_shortcut)
+        if self._register_hotkey(HOTKEY_TOGGLE_ID, self.toggle_accelerator):
+            self.toggle_registered = True
+        else:
+            failures.append(display_shortcut(self.toggle_accelerator))
+
+        if self._register_hotkey(HOTKEY_QUIT_ID, QUIT_SHORTCUT):
+            self.quit_registered = True
+        elif self._register_hotkey(HOTKEY_QUIT_ID, QUIT_FALLBACK_SHORTCUT):
+            self.quit_registered = True
+            self.quit_accelerator = QUIT_FALLBACK_SHORTCUT
         else:
             failures.append(QUIT_SHORTCUT)
         return failures
 
+    def set_toggle_shortcut(self, shortcut: str | QKeySequence) -> tuple[bool, str]:
+        normalized = normalize_toggle_shortcut(shortcut)
+        shortcut_to_win_hotkey(normalized)
+        if normalized == self.toggle_accelerator and self.toggle_registered:
+            return True, f"已设置为 {display_shortcut(normalized)}"
+
+        previous_shortcut = self.toggle_accelerator
+        previous_was_registered = self.toggle_registered
+        if previous_was_registered:
+            self._unregister_hotkey(HOTKEY_TOGGLE_ID)
+            self.toggle_registered = False
+
+        if self._register_hotkey(HOTKEY_TOGGLE_ID, normalized):
+            self.toggle_accelerator = normalized
+            self.toggle_registered = True
+            return True, f"已设置为 {display_shortcut(normalized)}"
+
+        if previous_was_registered:
+            self.toggle_accelerator = previous_shortcut
+            self.toggle_registered = self._register_hotkey(
+                HOTKEY_TOGGLE_ID,
+                previous_shortcut,
+            )
+            if self.toggle_registered:
+                return (
+                    False,
+                    f"{display_shortcut(normalized)} 已被其他程序占用，"
+                    f"仍使用 {display_shortcut(previous_shortcut)}",
+                )
+            return (
+                False,
+                f"{display_shortcut(normalized)} 注册失败，"
+                f"{display_shortcut(previous_shortcut)} 也无法恢复，请重启应用",
+            )
+
+        self.toggle_accelerator = previous_shortcut
+        return (
+            False,
+            f"{display_shortcut(normalized)} 注册失败，可能已被其他程序占用",
+        )
+
     def unregister(self) -> None:
-        for hotkey_id in self.registered:
+        for hotkey_id in list(self.registered):
             self.user32.UnregisterHotKey(self.hwnd, hotkey_id)
         self.registered.clear()
+        self.toggle_registered = False
+        self.quit_registered = False
         app = QApplication.instance()
         if app:
             app.removeNativeEventFilter(self.event_filter)
@@ -1432,7 +1830,8 @@ def main() -> int:
             QMessageBox.information(
                 None,
                 APP_NAME,
-                "应用已经在运行。\n可以按 Alt+F2 唤起，或从系统托盘打开。",
+                "应用已经在运行。\n可以使用已设置的显隐快捷键，"
+                "或从系统托盘打开。",
             )
             return 0
 
@@ -1447,6 +1846,7 @@ def main() -> int:
         project_root,
         enable_hotkeys=not args.no_hotkeys and not args.screenshot,
         enable_tray=not args.no_tray and not args.screenshot,
+        silent_startup=args.startup,
     )
     app._wubi_lock = lock  # type: ignore[attr-defined]
     app._wubi_window = window  # type: ignore[attr-defined]

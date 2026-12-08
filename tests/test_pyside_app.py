@@ -6,7 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QFontInfo
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
 
@@ -14,12 +16,18 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from pyside_app import (  # noqa: E402
+    HOTKEY_TOGGLE_ID,
     STARTUP_RUN_KEY,
     STARTUP_VALUE_NAME,
+    SettingsDialog,
     StartupManager,
+    ShortcutSettings,
     WubiData,
+    WindowsHotkeyManager,
     WubiOverlay,
     build_startup_command,
+    normalize_toggle_shortcut,
+    shortcut_to_win_hotkey,
 )
 
 
@@ -63,6 +71,23 @@ class FakeRegistry:
 
     def CloseKey(self, _key) -> None:  # noqa: N802
         pass
+
+
+class FakeUser32:
+    def __init__(self) -> None:
+        self.registered: dict[int, tuple[int, int]] = {}
+        self.blocked: set[tuple[int, int]] = set()
+
+    def RegisterHotKey(self, _hwnd, hotkey_id, modifiers, virtual_key):  # noqa: N802
+        key = (modifiers, virtual_key)
+        if key in self.blocked or key in self.registered.values():
+            return 0
+        self.registered[hotkey_id] = key
+        return 1
+
+    def UnregisterHotKey(self, _hwnd, hotkey_id):  # noqa: N802
+        self.registered.pop(hotkey_id, None)
+        return 1
 
 
 class StartupManagerTests(unittest.TestCase):
@@ -109,6 +134,130 @@ class StartupManagerTests(unittest.TestCase):
         self.assertFalse(manager.is_enabled())
 
 
+class ShortcutTests(unittest.TestCase):
+    def test_normalizes_valid_shortcut_and_rejects_reserved_or_bare_key(self) -> None:
+        self.assertEqual(
+            normalize_toggle_shortcut("Ctrl+Alt+F3"),
+            "Ctrl+Alt+F3",
+        )
+        with self.assertRaises(ValueError):
+            normalize_toggle_shortcut("F2")
+        with self.assertRaises(ValueError):
+            normalize_toggle_shortcut("Ctrl+Alt+Q")
+        with self.assertRaises(ValueError):
+            normalize_toggle_shortcut("Alt+F2, Alt+F3")
+
+    def test_shortcut_settings_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings_path = Path(temp_dir) / "settings.ini"
+            settings = QSettings(
+                str(settings_path),
+                QSettings.Format.IniFormat,
+            )
+            shortcuts = ShortcutSettings(settings)
+            self.assertEqual(shortcuts.toggle_shortcut(), "Alt+F2")
+            self.assertEqual(
+                shortcuts.set_toggle_shortcut("Ctrl+Alt+F3"),
+                "Ctrl+Alt+F3",
+            )
+
+            reloaded = ShortcutSettings(
+                QSettings(str(settings_path), QSettings.Format.IniFormat)
+            )
+            self.assertEqual(reloaded.toggle_shortcut(), "Ctrl+Alt+F3")
+
+    def test_maps_qt_shortcut_to_windows_hotkey(self) -> None:
+        binding = shortcut_to_win_hotkey("Alt+F2")
+        self.assertEqual(binding.modifiers, 0x0001)
+        self.assertEqual(binding.virtual_key, 0x71)
+
+
+class SettingsDialogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_escape_closes_dialog_from_shortcut_editor(self) -> None:
+        dialog = SettingsDialog(
+            StartupManager(PROJECT_ROOT, registry=FakeRegistry()),
+            "Alt+F5",
+            lambda shortcut: (True, f"已设置为 {shortcut}"),
+        )
+        dialog.show()
+        dialog.shortcut_edit.setFocus()
+        QTest.qWait(50)
+
+        QTest.keyClick(dialog.shortcut_edit, Qt.Key.Key_Escape)
+        self.app.processEvents()
+
+        self.assertFalse(dialog.isVisible())
+        dialog.deleteLater()
+
+
+class WindowsHotkeyManagerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.user32 = FakeUser32()
+        self.manager = WindowsHotkeyManager(
+            1,
+            toggle_callback=lambda: None,
+            quit_callback=lambda: None,
+            user32=self.user32,
+        )
+
+    def tearDown(self) -> None:
+        self.manager.unregister()
+        self.app.processEvents()
+
+    def test_switches_shortcut_after_successful_registration(self) -> None:
+        self.assertFalse(self.manager.register("Alt+F2"))
+        self.assertTrue(self.manager.toggle_registered)
+
+        success, message = self.manager.set_toggle_shortcut("Ctrl+Alt+F3")
+
+        self.assertTrue(success)
+        self.assertIn("Ctrl+Alt+F3", message)
+        self.assertEqual(self.manager.toggle_accelerator, "Ctrl+Alt+F3")
+        binding = shortcut_to_win_hotkey("Ctrl+Alt+F3")
+        self.assertEqual(
+            self.user32.registered[HOTKEY_TOGGLE_ID],
+            (binding.modifiers, binding.virtual_key),
+        )
+
+    def test_recovers_when_default_shortcut_is_unavailable(self) -> None:
+        blocked = shortcut_to_win_hotkey("Alt+F2")
+        self.user32.blocked.add((blocked.modifiers, blocked.virtual_key))
+
+        self.assertIn("Alt+F2", self.manager.register("Alt+F2"))
+        self.assertFalse(self.manager.toggle_registered)
+
+        success, _ = self.manager.set_toggle_shortcut("Ctrl+Alt+F3")
+
+        self.assertTrue(success)
+        self.assertTrue(self.manager.toggle_registered)
+        self.assertEqual(self.manager.toggle_accelerator, "Ctrl+Alt+F3")
+
+    def test_keeps_previous_shortcut_when_new_one_is_occupied(self) -> None:
+        self.manager.register("Alt+F2")
+        blocked = shortcut_to_win_hotkey("Ctrl+Alt+F3")
+        self.user32.blocked.add((blocked.modifiers, blocked.virtual_key))
+
+        success, message = self.manager.set_toggle_shortcut("Ctrl+Alt+F3")
+
+        self.assertFalse(success)
+        self.assertIn("Alt+F2", message)
+        self.assertEqual(self.manager.toggle_accelerator, "Alt+F2")
+        self.assertTrue(self.manager.toggle_registered)
+        old_binding = shortcut_to_win_hotkey("Alt+F2")
+        self.assertEqual(
+            self.user32.registered[HOTKEY_TOGGLE_ID],
+            (old_binding.modifiers, old_binding.virtual_key),
+        )
+
+
 class WubiDataTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -143,18 +292,30 @@ class OverlayTests(unittest.TestCase):
         cls.data = WubiData(PROJECT_ROOT)
 
     def setUp(self) -> None:
+        self.settings_dir = tempfile.TemporaryDirectory()
+        self.shortcut_settings = ShortcutSettings(
+            QSettings(
+                str(Path(self.settings_dir.name) / "settings.ini"),
+                QSettings.Format.IniFormat,
+            )
+        )
         self.window = WubiOverlay(
             self.data,
             PROJECT_ROOT,
             enable_hotkeys=False,
             enable_tray=False,
+            shortcut_settings=self.shortcut_settings,
         )
 
     def tearDown(self) -> None:
+        if self.window.settings_dialog is not None:
+            self.window.settings_dialog.reject()
+            self.app.processEvents()
         self.window.quitting = True
         self.window.close()
         self.window.deleteLater()
         self.app.processEvents()
+        self.settings_dir.cleanup()
 
     def test_search_highlights_code_order(self) -> None:
         self.window.set_query("你")
@@ -180,6 +341,48 @@ class OverlayTests(unittest.TestCase):
         self.assertFalse(
             any(card.property("hit") for card in self.window.key_cards.values())
         )
+
+    def test_escape_hides_visible_overlay(self) -> None:
+        self.window.show_overlay()
+        QTest.qWait(250)
+        self.assertTrue(self.window.isVisible())
+
+        QTest.keyClick(self.window.search_input, Qt.Key.Key_Escape)
+        for _ in range(10):
+            if not self.window.isVisible():
+                break
+            QTest.qWait(50)
+
+        self.assertFalse(self.window.isVisible())
+
+    def test_open_settings_shows_on_first_request(self) -> None:
+        self.window.open_settings()
+        QTest.qWait(50)
+
+        dialog = self.window.settings_dialog
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.isVisible())
+
+        self.window.open_settings()
+        self.assertIs(self.window.settings_dialog, dialog)
+
+        dialog.reject()
+        self.app.processEvents()
+        self.assertIsNone(self.window.settings_dialog)
+
+    def test_tray_settings_action_shows_dialog_on_first_trigger(self) -> None:
+        self.window._create_tray_menu()
+        self.assertIsNotNone(self.window.settings_action)
+
+        self.window.settings_action.trigger()
+        self.app.processEvents()
+        self.assertIsNone(self.window.settings_dialog)
+
+        QTest.qWait(250)
+
+        dialog = self.window.settings_dialog
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.isVisible())
 
     def test_top_right_button_hides_to_tray(self) -> None:
         self.assertEqual(self.window.hide_button.toolTip(), "隐藏到托盘（Esc）")
