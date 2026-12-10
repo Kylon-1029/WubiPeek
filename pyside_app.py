@@ -35,6 +35,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAction,
+    QActionGroup,
     QColor,
     QCursor,
     QFont,
@@ -72,6 +73,13 @@ TOGGLE_SHORTCUT = "Alt+F2"
 QUIT_SHORTCUT = "Ctrl+Alt+Q"
 QUIT_FALLBACK_SHORTCUT = "Ctrl+Alt+Shift+Q"
 TOGGLE_SHORTCUT_SETTING = "shortcuts/toggle"
+SCHEME_SETTING = "display/scheme"
+SUPPORTED_SCHEMES = ("86", "98")
+DEFAULT_SCHEME = "86"
+SCHEME_DATA_FILES = {
+    "86": "wubi86-pyside.json",
+    "98": "wubi98-pyside.json",
+}
 TRAY_MENU_CLOSE_DELAY_MS = 150
 STARTUP_VALUE_NAME = "WubiPeek"
 STARTUP_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -146,11 +154,18 @@ def display_shortcut(shortcut: str) -> str:
     return shortcut.replace("Meta+", "Win+")
 
 
+def normalize_scheme(value: object) -> str:
+    scheme = str(value).strip()
+    return scheme if scheme in SUPPORTED_SCHEMES else DEFAULT_SCHEME
+
+
 class WubiData:
-    def __init__(self, project_root: Path) -> None:
-        data_path = project_root / "data" / "wubi86-pyside.json"
+    def __init__(self, project_root: Path, scheme: str = DEFAULT_SCHEME) -> None:
+        self.scheme = normalize_scheme(scheme)
+        data_path = project_root / "data" / SCHEME_DATA_FILES[self.scheme]
         with data_path.open("r", encoding="utf-8") as handle:
             payload = json.load(handle)
+        self.version = str(payload.get("version", self.scheme))
         self.roots: dict[str, dict] = payload["roots"]
         self.codes: dict[str, str] = payload["codes"]
         self.splits: dict[str, dict] = payload["splits"]
@@ -287,6 +302,18 @@ class ShortcutSettings:
         self.settings.sync()
         if self.settings.status() != QSettings.Status.NoError:
             raise OSError("无法保存快捷键设置")
+        return normalized
+
+    def scheme(self) -> str:
+        value = self.settings.value(SCHEME_SETTING, DEFAULT_SCHEME)
+        return normalize_scheme(value)
+
+    def set_scheme(self, scheme: str) -> str:
+        normalized = normalize_scheme(scheme)
+        self.settings.setValue(SCHEME_SETTING, normalized)
+        self.settings.sync()
+        if self.settings.status() != QSettings.Status.NoError:
+            raise OSError("无法保存五笔版本设置")
         return normalized
 
 
@@ -428,6 +455,21 @@ QLabel#brandSub, QLabel#hintText, QLabel#metaText, QLabel#idleText {
 QLabel#shortcutWarning {
   color: #f0a93b;
   font-size: 11px;
+}
+
+QToolButton#schemeButton {
+  background-color: rgba(240, 169, 59, 16);
+  border: 1px solid rgba(240, 169, 59, 86);
+  border-radius: 7px;
+  color: #f0c276;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+}
+
+QToolButton#schemeButton:hover {
+  background-color: rgba(240, 169, 59, 30);
+  border-color: rgba(240, 169, 59, 150);
 }
 
 QToolButton#iconButton {
@@ -679,7 +721,13 @@ QDialogButtonBox QPushButton:hover {
 
 
 class KeyCard(QFrame):
-    def __init__(self, letter: str, root_data: dict | None, key_width: int) -> None:
+    def __init__(
+        self,
+        letter: str,
+        root_data: dict | None,
+        key_width: int,
+        private_font_family: str = "",
+    ) -> None:
         super().__init__()
         self.letter = letter
         self.root_data = root_data
@@ -734,6 +782,10 @@ class KeyCard(QFrame):
             if len(roots) > 4:
                 root_text += " …"
             roots_label = make_label(root_text, "keyRoots")
+            if private_font_family:
+                roots_label.setStyleSheet(
+                    private_glyph_stylesheet(private_font_family, 13)
+                )
             roots_label.setToolTip("字根组：" + " ".join(roots))
             layout.addWidget(roots_label)
 
@@ -742,10 +794,15 @@ class KeyCard(QFrame):
             zone_label.setStyleSheet(f"color: {ZONE_COLORS[root_data['zone']]};")
             layout.addWidget(zone_label)
             tooltip = (
-                f"<b>{letter}</b> · {zone}区 {root_data['zone']}{root_data['pos']}位"
+                f"<b>{letter}</b> · {zone}区 "
+                f"{root_data['zone']}{root_data['pos']}位"
                 f"<br>{root_data['mnemonic']}"
-                f"<br><span style='color:#a7b0be'>{' '.join(roots)}</span>"
             )
+            if not private_font_family:
+                tooltip += (
+                    "<br><span style='color:#a7b0be'>"
+                    f"{' '.join(roots)}</span>"
+                )
             self.setToolTip(tooltip)
         else:
             text = make_label("万能键 / 学习键", "keyMnemonic")
@@ -783,6 +840,7 @@ class ResultPanel(QFrame):
     def __init__(self, private_font_family: str) -> None:
         super().__init__()
         self.private_font_family = private_font_family
+        self.show_split_roots = True
         self.setObjectName("resultPanel")
         self.setFixedHeight(114)
         self.layout = QVBoxLayout(self)
@@ -801,6 +859,12 @@ class ResultPanel(QFrame):
         )
         text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.layout.addWidget(text)
+
+    def set_split_roots_available(self, available: bool) -> None:
+        self.show_split_roots = available
+
+    def set_private_font_family(self, family: str) -> None:
+        self.private_font_family = family
 
     def show_message(self, title: str, subtitle: str = "") -> None:
         self._reset()
@@ -857,7 +921,7 @@ class ResultPanel(QFrame):
         top.addLayout(meta)
         self.layout.addLayout(top)
 
-        if result.roots:
+        if result.roots and self.show_split_roots:
             self._add_split_steps(result, roots_data)
         else:
             self._add_code_steps(result, roots_data)
@@ -1090,10 +1154,17 @@ class WubiOverlay(QWidget):
         shortcut_settings: ShortcutSettings | None = None,
     ) -> None:
         super().__init__()
-        self.data = data
         self.project_root = project_root
         self.startup_manager = StartupManager(project_root)
         self.shortcut_settings = shortcut_settings or ShortcutSettings()
+        self.scheme = self.shortcut_settings.scheme()
+        self.datasets: dict[str, WubiData] = {data.scheme: data}
+        self.data = (
+            data
+            if data.scheme == self.scheme
+            else WubiData(project_root, self.scheme)
+        )
+        self.datasets[self.scheme] = self.data
         self.toggle_shortcut = self.shortcut_settings.toggle_shortcut()
         self.enable_hotkeys = enable_hotkeys and sys.platform.startswith("win")
         self.enable_tray = enable_tray
@@ -1108,6 +1179,7 @@ class WubiOverlay(QWidget):
         self.hide_action: QAction | None = None
         self.settings_action: QAction | None = None
         self.quit_action: QAction | None = None
+        self.scheme_actions: dict[str, QAction] = {}
         self.settings_dialog: SettingsDialog | None = None
         self.quit_accelerator = QUIT_SHORTCUT
         self._hotkey_failure_message = ""
@@ -1178,6 +1250,10 @@ class WubiOverlay(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 17)
         root.setSpacing(10)
+        self.private_font_families = {
+            "86": self._load_private_font("HeiTiZiGen.ttf"),
+            "98": self._load_private_font("98WB-1.otf"),
+        }
 
         top_bar = QFrame()
         top_bar.setObjectName("topBar")
@@ -1194,8 +1270,29 @@ class WubiOverlay(QWidget):
         brand_text.setContentsMargins(0, 0, 0, 0)
         brand_text.setSpacing(1)
         brand_text.addWidget(make_label("五笔字根速查", "brandTitle"))
-        brand_text.addWidget(make_label("86 版 · 字根 / 全码 / 拆解", "brandSub"))
+        self.brand_sub_label = make_label("", "brandSub")
+        brand_text.addWidget(self.brand_sub_label)
         top_layout.addLayout(brand_text)
+
+        self.scheme_button = QToolButton()
+        self.scheme_button.setObjectName("schemeButton")
+        self.scheme_button.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup
+        )
+        scheme_menu = QMenu(self.scheme_button)
+        scheme_group = QActionGroup(scheme_menu)
+        scheme_group.setExclusive(True)
+        for scheme in SUPPORTED_SCHEMES:
+            action = QAction(f"五笔 {scheme} 版", scheme_menu)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda _checked=False, value=scheme: self.set_scheme(value)
+            )
+            scheme_group.addAction(action)
+            scheme_menu.addAction(action)
+            self.scheme_actions[scheme] = action
+        self.scheme_button.setMenu(scheme_menu)
+        top_layout.addWidget(self.scheme_button)
 
         self.search_box = QFrame()
         self.search_box.setObjectName("searchBox")
@@ -1262,19 +1359,11 @@ class WubiOverlay(QWidget):
         board_layout = QVBoxLayout(board)
         board_layout.setContentsMargins(12, 11, 12, 9)
         board_layout.setSpacing(7)
-        for row_letters in ROWS:
-            row_widget = QWidget()
-            row_widget.setFixedHeight(118)
-            row_layout = QHBoxLayout(row_widget)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(7)
-            row_layout.addStretch(1)
-            for letter in row_letters:
-                card = KeyCard(letter, self.data.roots.get(letter), self.key_width)
-                self.key_cards[letter] = card
-                row_layout.addWidget(card)
-            row_layout.addStretch(1)
-            board_layout.addWidget(row_widget)
+        self.keys_layout = QVBoxLayout()
+        self.keys_layout.setContentsMargins(0, 0, 0, 0)
+        self.keys_layout.setSpacing(7)
+        board_layout.addLayout(self.keys_layout)
+        self._populate_key_cards()
 
         legend_row = QHBoxLayout()
         legend_row.setContentsMargins(5, 1, 5, 0)
@@ -1294,15 +1383,99 @@ class WubiOverlay(QWidget):
         board.setFixedHeight(414)
         root.addWidget(board)
 
-        font_id = QFontDatabase.addApplicationFont(
-            str(self.project_root / "assets" / "HeiTiZiGen.ttf")
+        self.result_panel = ResultPanel(
+            self.private_font_families[self.scheme]
         )
-        families = QFontDatabase.applicationFontFamilies(font_id)
-        private_font_family = families[0] if families else "Microsoft YaHei UI"
-        self.result_panel = ResultPanel(private_font_family)
+        self.result_panel.set_split_roots_available(True)
         root.addWidget(self.result_panel)
 
+        self._refresh_scheme_ui()
         self.search_input.installEventFilter(self)
+
+    def _load_private_font(self, filename: str) -> str:
+        font_id = QFontDatabase.addApplicationFont(
+            str(self.project_root / "assets" / filename)
+        )
+        families = QFontDatabase.applicationFontFamilies(font_id)
+        return families[0] if families else "Microsoft YaHei UI"
+
+    def _display_roots(self) -> dict[str, dict]:
+        return self.data.roots
+
+    def _populate_key_cards(self) -> None:
+        clear_layout(self.keys_layout)
+        self.key_cards = {}
+        display_roots = self._display_roots()
+        for row_letters in ROWS:
+            row_widget = QWidget()
+            row_widget.setFixedHeight(118)
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(7)
+            row_layout.addStretch(1)
+            for letter in row_letters:
+                card = KeyCard(
+                    letter,
+                    display_roots.get(letter),
+                    self.key_width,
+                    self.private_font_families[self.scheme],
+                )
+                self.key_cards[letter] = card
+                row_layout.addWidget(card)
+            row_layout.addStretch(1)
+            self.keys_layout.addWidget(row_widget)
+
+    def _refresh_scheme_ui(self) -> None:
+        if self.scheme == "86":
+            subtitle = "86 版 · 字根 / 全码 / 拆解"
+            tooltip = "当前使用五笔 86 版"
+        else:
+            subtitle = "98 版 · 字根 / 全码 / 拆解"
+            tooltip = "当前使用五笔 98 版"
+        self.brand_sub_label.setText(subtitle)
+        self.scheme_button.setText(f"{self.scheme} 版")
+        self.scheme_button.setToolTip(tooltip)
+        for scheme, action in self.scheme_actions.items():
+            action.setChecked(scheme == self.scheme)
+
+    def set_scheme(self, scheme: str, *, persist: bool = True) -> bool:
+        normalized = normalize_scheme(scheme)
+        if normalized == self.scheme:
+            self._refresh_scheme_ui()
+            return True
+
+        try:
+            data = self.datasets.get(normalized)
+            if data is None:
+                data = WubiData(self.project_root, normalized)
+                self.datasets[normalized] = data
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            self.result_panel.show_message("五笔版本无法加载", str(exc))
+            self._refresh_scheme_ui()
+            return False
+
+        if persist:
+            try:
+                normalized = self.shortcut_settings.set_scheme(normalized)
+            except OSError as exc:
+                self.result_panel.show_message("五笔版本无法保存", str(exc))
+                self._refresh_scheme_ui()
+                return False
+
+        self.scheme = normalized
+        self.data = data
+        self.result_panel.set_split_roots_available(True)
+        self.result_panel.set_private_font_family(
+            self.private_font_families[self.scheme]
+        )
+        self._populate_key_cards()
+        self._refresh_scheme_ui()
+        self.reset_hits()
+        if self.search_input.text().strip():
+            self.run_search()
+        else:
+            self.result_panel.show_idle()
+        return True
 
     def _setup_tray(self) -> None:
         self.tray_icon = QSystemTrayIcon(make_app_icon(), self)
@@ -1481,7 +1654,7 @@ class WubiOverlay(QWidget):
             return
 
         self.highlight_code(result.code)
-        self.result_panel.show_result(result, self.data.roots)
+        self.result_panel.show_result(result, self._display_roots())
 
     def reset_hits(self) -> None:
         for card in self.key_cards.values():

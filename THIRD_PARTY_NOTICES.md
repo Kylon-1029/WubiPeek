@@ -27,6 +27,33 @@ No separate file-level license was identified for the upstream splitting data
 or font. They are distributed here as part of the WindInput-derived dataset,
 with the repository-level GPL-3.0 license retained.
 
+## 98五笔资源库
+
+- Project: `yanhuacuo/98wubi-tables`
+- URL: https://github.com/yanhuacuo/98wubi-tables
+- License: The Unlicense / public domain
+- Used for: `data/wubi98-pyside.json`, generated from
+  `Wubi98-Unicode15.1.txt` and cross-checked against `GB18030-27533.txt`
+- Pinned commit: `6b8b6fb9d3c34e0d5e3b17211e1f1c100e7eb697`
+
+The generated snapshot is loaded when the Wubi 98 scheme is selected. See
+`docs/wubi98-data.md` for source checksums, generation instructions, and the
+private-use code point range.
+
+### Wubi 98 root font
+
+- File: `assets/98WB-1.otf`
+- Internal font name: `98WB-1`
+- Reference URL:
+  https://github.com/sdcb/wubi98-viewer/blob/main/data-src/98wb.otf
+- SHA-256:
+  `55eae64c47724f22236205810758c5d5c7852bd7ec95c442f627a5ed1b030b39`
+- Used for: rendering Wubi 98 private-use root glyphs
+
+No separate license record was found in the font metadata or the 98 Wubi font
+support package. Review the font distribution terms before a public binary
+release.
+
 ## PySide6 / Qt
 
 - Project: Qt for Python

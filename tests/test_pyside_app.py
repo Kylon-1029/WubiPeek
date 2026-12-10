@@ -165,6 +165,14 @@ class ShortcutTests(unittest.TestCase):
                 QSettings(str(settings_path), QSettings.Format.IniFormat)
             )
             self.assertEqual(reloaded.toggle_shortcut(), "Ctrl+Alt+F3")
+            self.assertEqual(reloaded.scheme(), "86")
+            self.assertEqual(reloaded.set_scheme("98"), "98")
+            self.assertEqual(
+                ShortcutSettings(
+                    QSettings(str(settings_path), QSettings.Format.IniFormat)
+                ).scheme(),
+                "98",
+            )
 
     def test_maps_qt_shortcut_to_windows_hotkey(self) -> None:
         binding = shortcut_to_win_hotkey("Alt+F2")
@@ -261,7 +269,8 @@ class WindowsHotkeyManagerTests(unittest.TestCase):
 class WubiDataTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.data = WubiData(PROJECT_ROOT)
+        cls.data = WubiData(PROJECT_ROOT, "86")
+        cls.data98 = WubiData(PROJECT_ROOT, "98")
 
     def test_dataset_sizes(self) -> None:
         self.assertEqual(len(self.data.roots), 25)
@@ -283,6 +292,16 @@ class WubiDataTests(unittest.TestCase):
     def test_invalid_input(self) -> None:
         with self.assertRaises(ValueError):
             self.data.lookup("abc")
+
+    def test_wubi98_dataset_and_lookup(self) -> None:
+        self.assertEqual(self.data98.scheme, "98")
+        self.assertEqual(len(self.data98.roots), 25)
+        self.assertEqual(len(self.data98.codes), 99753)
+        self.assertEqual(len(self.data98.splits), 99753)
+
+        result = self.data98.lookup("我")
+        self.assertEqual(result.code, "trny")
+        self.assertEqual(len(result.roots or ()), 4)
 
 
 class OverlayTests(unittest.TestCase):
@@ -341,6 +360,30 @@ class OverlayTests(unittest.TestCase):
         self.assertFalse(
             any(card.property("hit") for card in self.window.key_cards.values())
         )
+
+    def test_switch_to_wubi98_updates_codes_and_persists_scheme(self) -> None:
+        self.assertEqual(self.window.scheme, "86")
+        self.assertTrue(self.window.set_scheme("98"))
+
+        self.assertEqual(self.window.data.scheme, "98")
+        self.assertEqual(self.window.scheme_button.text(), "98 版")
+        self.assertIn("98 版", self.window.brand_sub_label.text())
+
+        self.window.set_query("我")
+        self.assertEqual(
+            sorted(
+                letter
+                for letter, card in self.window.key_cards.items()
+                if card.property("hit")
+            ),
+            ["N", "R", "T", "Y"],
+        )
+        glyphs = self.window.result_panel.findChildren(QLabel, "splitGlyph")
+        self.assertEqual(len(glyphs), 4)
+        self.assertTrue(
+            all(QFontInfo(label.font()).exactMatch() for label in glyphs)
+        )
+        self.assertEqual(self.shortcut_settings.scheme(), "98")
 
     def test_escape_hides_visible_overlay(self) -> None:
         self.window.show_overlay()
