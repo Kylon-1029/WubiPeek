@@ -1,7 +1,7 @@
 {
   "name": "wubi-quickref",
-  "version": "1.0.0",
-  "description": "五笔字根速查桌面浮层（86 版）",
+  "version": "1.0.1",
+  "description": "五笔字根速查桌面浮层（支持 86/98 版）",
   "main": "main.js",
   "private": true,
   "license": "GPL-3.0-only",

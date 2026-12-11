@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
 
 ```text
 dist/WubiPeek.exe
-dist/WubiPeek-1.1.0-windows-x64.zip
+dist/WubiPeek-1.0.1-windows-x64.zip
 dist/SHA256SUMS.txt
 ```
 

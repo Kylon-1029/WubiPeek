@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 1, 0, 0),
-    prodvers=(1, 1, 0, 0),
+    filevers=(1, 0, 1, 0),
+    prodvers=(1, 0, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -16,12 +16,12 @@ VSVersionInfo(
         [
           StringStruct("CompanyName", "WubiPeek contributors"),
           StringStruct("FileDescription", "WubiPeek Wubi 86/98 Quick Reference"),
-          StringStruct("FileVersion", "1.1.0"),
+          StringStruct("FileVersion", "1.0.1"),
           StringStruct("InternalName", "WubiPeek"),
           StringStruct("LegalCopyright", "GPL-3.0-only"),
           StringStruct("OriginalFilename", "WubiPeek.exe"),
           StringStruct("ProductName", "WubiPeek"),
-          StringStruct("ProductVersion", "1.1.0"),
+          StringStruct("ProductVersion", "1.0.1"),
         ],
       )
     ]),
